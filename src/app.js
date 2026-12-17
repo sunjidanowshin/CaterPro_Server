@@ -1,9 +1,28 @@
 const express = require('express');
+const cors = require('cors');
 const { pingDb } = require('./db');
 
 const app = express();
 
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
 app.disable('x-powered-by');
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      const normalizedOrigin = origin.replace(/\/+$/, '');
+      return callback(null, allowedOrigins.includes(normalizedOrigin));
+    },
+    credentials: true,
+  }),
+);
 app.use(express.json());
 
 app.get('/', (req, res) => {
