@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const { pingDb } = require('./db');
+const { verifyToken } = require('./middleware/auth');
 
 const app = express();
 
@@ -40,6 +41,10 @@ app.get('/health', async (req, res) => {
     console.error('Health check failed:', error.message);
     res.status(503).json({ status: 'error', database: 'disconnected' });
   }
+});
+
+app.get('/me', verifyToken, (req, res) => {
+  res.status(200).json({ user: req.user });
 });
 
 app.use((req, res) => {
