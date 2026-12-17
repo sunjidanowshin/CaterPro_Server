@@ -1,4 +1,5 @@
 const express = require('express');
+const { pingDb } = require('./db');
 
 const app = express();
 
@@ -10,6 +11,16 @@ app.get('/', (req, res) => {
     name: 'CaterPro API',
     message: 'CaterPro API is running',
   });
+});
+
+app.get('/health', async (req, res) => {
+  try {
+    await pingDb();
+    res.status(200).json({ status: 'ok', database: 'connected' });
+  } catch (error) {
+    console.error('Health check failed:', error.message);
+    res.status(503).json({ status: 'error', database: 'disconnected' });
+  }
 });
 
 app.use((req, res) => {
