@@ -7,6 +7,7 @@ Backend API for CaterPro, a catering service management platform. It uses Expres
 - Node.js 20.19+
 - Express 5
 - MongoDB Node.js driver
+- jose
 - cors
 - dotenv
 
@@ -39,7 +40,7 @@ The server listens on `http://localhost:5000` by default.
 | Variable      | Required | Description                                                                 |
 | ------------- | -------- | --------------------------------------------------------------------------- |
 | `PORT`        | No       | Local port. Defaults to `5000`.                                             |
-| `CLIENT_URL`  | Yes      | Frontend origin allowed by CORS. Comma-separated origins are also accepted. |
+| `CLIENT_URL`  | Yes      | Frontend origin for CORS and BetterAuth JWKS (`CLIENT_URL/api/auth/jwks`).  |
 | `MONGODB_URI` | Yes      | MongoDB connection string. The app always uses the `caterpro` database.    |
 
 Never commit `.env`. It is listed in `.gitignore`; use `.env.example` as the template.
@@ -50,6 +51,7 @@ Never commit `.env`. It is listed in `.gitignore`; use `.env.example` as the tem
 | ------ | --------- | -------------------------------------------------------------------------------------- |
 | `GET`  | `/`       | API status message.                                                                    |
 | `GET`  | `/health` | Pings the `caterpro` database. Returns `200` when connected and `503` when unavailable. |
+| `GET`  | `/me`     | Protected profile of the authenticated user. Requires a Bearer token.                   |
 
 Example health response:
 
@@ -57,14 +59,51 @@ Example health response:
 { "status": "ok", "database": "connected" }
 ```
 
+## Authentication
+
+Send the BetterAuth JWT as a Bearer token:
+
+```http
+Authorization: Bearer <token>
+```
+
+`verifyToken` verifies the token with `jose` against `${CLIENT_URL}/api/auth/jwks`, checks its issuer and audience against `CLIENT_URL`, then loads the user and role from the `user` collection in the `caterpro` database. Missing, invalid, expired, or unknown-user tokens receive `401`.
+
+`requireRole(...roles)` checks the database role attached to `req.user` after `verifyToken`, for example:
+
+```js
+const { verifyToken, requireRole } = require('./middleware/auth');
+
+app.get('/admin-example', verifyToken, requireRole('admin'), (req, res) => {
+  res.json({ user: req.user });
+});
+```
+
+Users without an allowed role receive `403`.
+
+Successful `GET /me` response:
+
+```json
+{
+  "user": {
+    "id": "user-id",
+    "name": "Customer Name",
+    "email": "customer@example.com",
+    "image": null,
+    "role": "customer"
+  }
+}
+```
+
 ## Project Structure
 
 ```text
 src/
-  app.js      Express app, middleware, CORS, and routes
-  db.js       MongoDB client cache and database helpers
-  server.js   Local server entry point
-.env.example  Environment variable template
+  app.js                Express app, middleware, CORS, and routes
+  db.js                 MongoDB client cache and database helpers
+  server.js             Local server entry point
+  middleware/auth.js    JWT verification and role authorization
+.env.example            Environment variable template
 ```
 
 ## Deploying to Vercel
