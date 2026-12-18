@@ -1,7 +1,4 @@
-const { ObjectId } = require('mongodb');
-const { getDb } = require('../db');
-
-const USERS_COLLECTION = 'user';
+const { getUserById, isUserActive, toPublicUser } = require('../lib/users');
 
 let josePromise;
 let jwks;
@@ -49,29 +46,6 @@ function getBearerToken(req) {
   return match ? match[1].trim() || null : null;
 }
 
-function buildUserFilter(userId) {
-  const filters = [{ _id: userId }, { id: userId }];
-
-  if (/^[a-f\d]{24}$/i.test(userId)) {
-    filters.unshift({ _id: new ObjectId(userId) });
-  }
-
-  return { $or: filters };
-}
-
-function toPublicUser(user) {
-  const rawId = user._id ?? user.id;
-  const role = typeof user.role === 'string' ? user.role.trim().toLowerCase() : '';
-
-  return {
-    id: rawId != null ? String(rawId) : null,
-    name: user.name ?? null,
-    email: user.email ?? null,
-    image: user.image ?? null,
-    role: role || null,
-  };
-}
-
 async function verifyToken(req, res, next) {
   const token = getBearerToken(req);
 
@@ -102,13 +76,14 @@ async function verifyToken(req, res, next) {
   }
 
   try {
-    const db = await getDb();
-    const user = await db
-      .collection(USERS_COLLECTION)
-      .findOne(buildUserFilter(subject));
+    const user = await getUserById(subject);
 
     if (!user) {
       return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
+    if (!isUserActive(user)) {
+      return res.status(403).json({ error: 'Account is inactive' });
     }
 
     req.user = toPublicUser(user);
