@@ -1,6 +1,7 @@
 const { ObjectId } = require('mongodb');
 const { HttpError } = require('./errors');
 const { CATEGORIES_COLLECTION } = require('./categories');
+const { getReviewStatsByPackageIds } = require('./reviews');
 const {
   isPlainObject,
   requireObjectBody,
@@ -129,6 +130,28 @@ function toPackage(doc) {
   };
 }
 
+async function addPackageReviewStats(db, docs) {
+  if (!Array.isArray(docs) || docs.length === 0) {
+    return [];
+  }
+
+  const stats = await getReviewStatsByPackageIds(
+    db,
+    docs.map((doc) => doc._id ?? doc.id),
+  );
+
+  return docs.map((doc) => {
+    const key = String(doc._id ?? doc.id);
+    const reviewStats = stats.get(key);
+
+    return {
+      ...toPackage(doc),
+      avgRating: reviewStats ? reviewStats.avgRating : 0,
+      reviewCount: reviewStats ? reviewStats.reviewCount : 0,
+    };
+  });
+}
+
 async function resolveCategoryName(db, value, field = 'category') {
   const text = requiredString(value, field, { min: 2, max: 80 });
   const collection = db.collection(CATEGORIES_COLLECTION);
@@ -247,7 +270,7 @@ async function listPackages(
   ]);
 
   return {
-    items: docs.map(toPackage),
+    items: await addPackageReviewStats(db, docs),
     total,
     page,
     pages: Math.ceil(total / limit),
@@ -261,6 +284,7 @@ module.exports = {
   validateMenuItems,
   validatePackageInput,
   toPackage,
+  addPackageReviewStats,
   resolveCategoryName,
   parsePackageSort,
   buildPackageFilter,

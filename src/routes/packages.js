@@ -7,6 +7,7 @@ const {
   PACKAGES_COLLECTION,
   validatePackageInput,
   toPackage,
+  addPackageReviewStats,
   resolveCategoryName,
   listPackages,
 } = require('../lib/packages');
@@ -34,7 +35,10 @@ router.get(
       .limit(6)
       .toArray();
 
-    res.status(200).json({ items: docs.map(toPackage), total: docs.length });
+    res.status(200).json({
+      items: await addPackageReviewStats(db, docs),
+      total: docs.length,
+    });
   }),
 );
 
@@ -66,7 +70,8 @@ router.get(
       throw new HttpError(404, 'Package not found');
     }
 
-    res.status(200).json({ package: toPackage(packageDoc) });
+    const [packageWithStats] = await addPackageReviewStats(db, [packageDoc]);
+    res.status(200).json({ package: packageWithStats });
   }),
 );
 
