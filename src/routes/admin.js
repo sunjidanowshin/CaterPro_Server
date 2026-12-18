@@ -6,6 +6,7 @@ const {
   requireObjectBody,
   requiredEnum,
   requiredBoolean,
+  requiredEmail,
   parseObjectId,
   parsePagination,
   escapeRegex,
@@ -13,6 +14,7 @@ const {
 const {
   USERS_COLLECTION,
   getUserById,
+  getUserByEmail,
   toAdminUser,
 } = require('../lib/users');
 const {
@@ -25,14 +27,36 @@ const {
   PACKAGES_COLLECTION,
   validatePackageInput,
   toPackage,
+  addPackageReviewStats,
   resolveCategoryName,
   listPackages,
 } = require('../lib/packages');
-const { BOOKINGS_COLLECTION, buildBookingFilter, listBookings } = require('../lib/bookings');
+const {
+  BOOKINGS_COLLECTION,
+  buildBookingFilter,
+  listBookings,
+  toBooking,
+} = require('../lib/bookings');
+const {
+  REPORTS_COLLECTION,
+  REPORT_STATUSES,
+  validateReportUpdate,
+  toReport,
+} = require('../lib/reports');
+const {
+  PARTNER_REQUESTS_COLLECTION,
+  PARTNER_REQUEST_STATUSES,
+  toPartnerRequest,
+} = require('../lib/partnerRequests');
+const { MESSAGES_COLLECTION, toMessage } = require('../lib/messages');
 
 const router = express.Router();
 
 const USER_ROLES = ['admin', 'manager', 'customer'];
+
+function normalizeRole(user) {
+  return typeof user?.role === 'string' ? user.role.trim().toLowerCase() : '';
+}
 
 router.use(verifyToken, requireRole('admin'));
 
@@ -91,6 +115,7 @@ router.patch(
   asyncHandler(async (req, res) => {
     const body = requireObjectBody(req.body);
     const role = requiredEnum(body.role, 'role', USER_ROLES);
+    parseObjectId(req.params.id, 'id');
     const target = await getUserById(req.params.id);
 
     if (!target) {
@@ -119,6 +144,7 @@ router.patch(
   asyncHandler(async (req, res) => {
     const body = requireObjectBody(req.body);
     const active = requiredBoolean(body.active, 'active');
+    parseObjectId(req.params.id, 'id');
     const target = await getUserById(req.params.id);
 
     if (!target) {
@@ -309,6 +335,410 @@ router.get(
     const filter = buildBookingFilter(req.query);
     const result = await listBookings(db, filter, req.query);
     res.status(200).json(result);
+  }),
+);
+
+router.patch(
+  '/bookings/:id/flag',
+  asyncHandler(async (req, res) => {
+    const id = parseObjectId(req.params.id, 'id');
+    const body = requireObjectBody(req.body);
+    const flagged = requiredBoolean(body.flagged, 'flagged');
+    const db = await getDb();
+    const collection = db.collection(BOOKINGS_COLLECTION);
+    const booking = await collection.findOne({ _id: id });
+
+    if (!booking) {
+      throw new HttpError(404, 'Booking not found');
+    }
+
+    const now = new Date();
+    await collection.updateOne(
+      { _id: id },
+      {
+        $set: {
+          flagged,
+          flaggedAt: flagged ? now : null,
+          flaggedBy: flagged ? String(req.user.id) : null,
+          updatedAt: now,
+        },
+      },
+    );
+
+    const updated = await collection.findOne({ _id: id });
+    res.status(200).json({ booking: toBooking(updated) });
+  }),
+);
+
+router.get(
+  '/reports',
+  asyncHandler(async (req, res) => {
+    const filter = {};
+
+    if (req.query.status !== undefined && req.query.status !== '') {
+      filter.status = requiredEnum(req.query.status, 'status', REPORT_STATUSES);
+    }
+
+    const { page, limit } = parsePagination(req.query, {
+      defaultLimit: 20,
+      maxLimit: 100,
+    });
+    const db = await getDb();
+    const collection = db.collection(REPORTS_COLLECTION);
+    const [total, docs] = await Promise.all([
+      collection.countDocuments(filter),
+      collection
+        .find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+    ]);
+
+    res.status(200).json({
+      items: docs.map(toReport),
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+    });
+  }),
+);
+
+router.patch(
+  '/reports/:id',
+  asyncHandler(async (req, res) => {
+    const id = parseObjectId(req.params.id, 'id');
+    const { status, adminNote } = validateReportUpdate(req.body);
+    const db = await getDb();
+    const collection = db.collection(REPORTS_COLLECTION);
+    const report = await collection.findOne({ _id: id });
+
+    if (!report) {
+      throw new HttpError(404, 'Report not found');
+    }
+
+    const now = new Date();
+    const updates = {
+      status,
+      reviewedBy: String(req.user.id),
+      reviewedAt: now,
+      resolvedAt: status === 'resolved' ? now : null,
+      resolvedBy: status === 'resolved' ? String(req.user.id) : null,
+      updatedAt: now,
+    };
+
+    if (adminNote !== undefined) {
+      updates.adminNote = adminNote;
+    }
+
+    await collection.updateOne({ _id: id }, { $set: updates });
+    const updated = await collection.findOne({ _id: id });
+    res.status(200).json({ report: toReport(updated) });
+  }),
+);
+
+router.get(
+  '/managers',
+  asyncHandler(async (req, res) => {
+    const db = await getDb();
+    const managers = await db
+      .collection(USERS_COLLECTION)
+      .aggregate([
+        { $match: { role: { $regex: /^manager$/i } } },
+        {
+          $addFields: {
+            userIdStr: { $toString: { $ifNull: ['$_id', '$id'] } },
+            effectiveActive: {
+              $and: [
+                { $ne: ['$active', false] },
+                { $ne: ['$banned', true] },
+              ],
+            },
+          },
+        },
+        {
+          $lookup: {
+            from: PACKAGES_COLLECTION,
+            localField: 'userIdStr',
+            foreignField: 'managerId',
+            as: 'managerPackages',
+          },
+        },
+        {
+          $lookup: {
+            from: BOOKINGS_COLLECTION,
+            localField: 'userIdStr',
+            foreignField: 'managerId',
+            as: 'managerBookings',
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            id: '$userIdStr',
+            name: { $ifNull: ['$name', ''] },
+            email: { $ifNull: ['$email', ''] },
+            image: '$image',
+            phone: '$phone',
+            businessName: { $ifNull: ['$businessName', ''] },
+            businessDescription: '$businessDescription',
+            address: '$address',
+            businessImage: '$businessImage',
+            active: '$effectiveActive',
+            banned: { $eq: ['$banned', true] },
+            packagesCount: { $size: '$managerPackages' },
+            bookingsCount: { $size: '$managerBookings' },
+            createdAt: '$createdAt',
+            updatedAt: '$updatedAt',
+          },
+        },
+        { $sort: { name: 1, id: 1 } },
+      ])
+      .toArray();
+
+    res.status(200).json({
+      items: managers,
+      managers,
+      total: managers.length,
+    });
+  }),
+);
+
+router.get(
+  '/managers/:id',
+  asyncHandler(async (req, res) => {
+    parseObjectId(req.params.id, 'id');
+    const user = await getUserById(req.params.id);
+
+    if (!user || normalizeRole(user) !== 'manager') {
+      throw new HttpError(404, 'Manager not found');
+    }
+
+    const managerId = String(user._id ?? user.id);
+    const db = await getDb();
+    const [packageDocs, bookingDocs] = await Promise.all([
+      db
+        .collection(PACKAGES_COLLECTION)
+        .find({ managerId })
+        .sort({ createdAt: -1, _id: -1 })
+        .toArray(),
+      db
+        .collection(BOOKINGS_COLLECTION)
+        .find({ managerId })
+        .sort({ createdAt: -1, _id: -1 })
+        .toArray(),
+    ]);
+
+    const packages = await addPackageReviewStats(db, packageDocs);
+    const bookings = bookingDocs.map(toBooking);
+
+    res.status(200).json({
+      manager: {
+        ...toAdminUser(user),
+        packagesCount: packages.length,
+        bookingsCount: bookings.length,
+      },
+      packages,
+      bookings,
+      packagesCount: packages.length,
+      bookingsCount: bookings.length,
+    });
+  }),
+);
+
+router.post(
+  '/managers',
+  asyncHandler(async (req, res) => {
+    const body = requireObjectBody(req.body);
+    const email = requiredEmail(body.email, 'email');
+    const existing = await getUserByEmail(email);
+
+    if (!existing) {
+      throw new HttpError(404, 'User not found');
+    }
+
+    const currentRole = normalizeRole(existing);
+
+    if (currentRole === 'manager') {
+      throw new HttpError(409, 'User is already a manager');
+    }
+
+    if (currentRole === 'admin') {
+      throw new HttpError(409, 'User is already an admin');
+    }
+
+    const db = await getDb();
+    const filter =
+      existing._id != null ? { _id: existing._id } : { id: existing.id };
+    await db.collection(USERS_COLLECTION).updateOne(filter, {
+      $set: { role: 'manager', updatedAt: new Date() },
+    });
+
+    const updated = await getUserById(String(existing._id ?? existing.id));
+    res.status(200).json({
+      message: 'User authorized as manager',
+      user: toAdminUser(updated),
+    });
+  }),
+);
+
+router.get(
+  '/partner-requests',
+  asyncHandler(async (req, res) => {
+    const filter = {};
+
+    if (
+      req.query.status !== undefined &&
+      req.query.status !== ''
+    ) {
+      filter.status = requiredEnum(
+        req.query.status,
+        'status',
+        PARTNER_REQUEST_STATUSES,
+      );
+    }
+
+    const { page, limit } = parsePagination(req.query, {
+      defaultLimit: 20,
+      maxLimit: 100,
+    });
+    const db = await getDb();
+    const collection = db.collection(PARTNER_REQUESTS_COLLECTION);
+    const [total, docs] = await Promise.all([
+      collection.countDocuments(filter),
+      collection
+        .find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+    ]);
+
+    res.status(200).json({
+      items: docs.map(toPartnerRequest),
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+    });
+  }),
+);
+
+router.patch(
+  '/partner-requests/:id/approve',
+  asyncHandler(async (req, res) => {
+    const id = parseObjectId(req.params.id, 'id');
+    const db = await getDb();
+    const collection = db.collection(PARTNER_REQUESTS_COLLECTION);
+    const partnerRequest = await collection.findOne({ _id: id });
+
+    if (!partnerRequest) {
+      throw new HttpError(404, 'Partner request not found');
+    }
+
+    if (partnerRequest.status !== 'open') {
+      throw new HttpError(409, 'Only open partner requests can be approved');
+    }
+
+    const user = await getUserById(partnerRequest.userId);
+
+    if (!user) {
+      throw new HttpError(404, 'Requesting user not found');
+    }
+
+    if (normalizeRole(user) === 'admin') {
+      throw new HttpError(409, 'Admin accounts cannot be approved as managers');
+    }
+
+    const now = new Date();
+    const userFilter = user._id != null ? { _id: user._id } : { id: user.id };
+    await db.collection(USERS_COLLECTION).updateOne(userFilter, {
+      $set: { role: 'manager', updatedAt: now },
+    });
+    await collection.updateOne(
+      { _id: id },
+      {
+        $set: {
+          status: 'approved',
+          reviewedBy: String(req.user.id),
+          reviewedAt: now,
+          updatedAt: now,
+        },
+      },
+    );
+
+    const [updatedRequest, updatedUser] = await Promise.all([
+      collection.findOne({ _id: id }),
+      getUserById(String(user._id ?? user.id)),
+    ]);
+
+    res.status(200).json({
+      partnerRequest: toPartnerRequest(updatedRequest),
+      user: toAdminUser(updatedUser),
+    });
+  }),
+);
+
+router.patch(
+  '/partner-requests/:id/reject',
+  asyncHandler(async (req, res) => {
+    const id = parseObjectId(req.params.id, 'id');
+    const db = await getDb();
+    const collection = db.collection(PARTNER_REQUESTS_COLLECTION);
+    const partnerRequest = await collection.findOne({ _id: id });
+
+    if (!partnerRequest) {
+      throw new HttpError(404, 'Partner request not found');
+    }
+
+    if (partnerRequest.status !== 'open') {
+      throw new HttpError(409, 'Only open partner requests can be rejected');
+    }
+
+    const now = new Date();
+    await collection.updateOne(
+      { _id: id },
+      {
+        $set: {
+          status: 'rejected',
+          reviewedBy: String(req.user.id),
+          reviewedAt: now,
+          updatedAt: now,
+        },
+      },
+    );
+
+    const updated = await collection.findOne({ _id: id });
+    res.status(200).json({ partnerRequest: toPartnerRequest(updated) });
+  }),
+);
+
+router.get(
+  '/messages',
+  asyncHandler(async (req, res) => {
+    const { page, limit } = parsePagination(req.query, {
+      defaultLimit: 20,
+      maxLimit: 100,
+    });
+    const db = await getDb();
+    const collection = db.collection(MESSAGES_COLLECTION);
+    const [total, docs] = await Promise.all([
+      collection.countDocuments({}),
+      collection
+        .find({})
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+    ]);
+
+    const items = docs.map(toMessage);
+    res.status(200).json({
+      items,
+      messages: items,
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+    });
   }),
 );
 
