@@ -1,8 +1,12 @@
 const express = require('express');
 const cors = require('cors');
 const { pingDb } = require('./db');
-const { verifyToken } = require('./middleware/auth');
+const meRouter = require('./routes/me');
 const categoriesRouter = require('./routes/categories');
+const packagesRouter = require('./routes/packages');
+const bookingsRouter = require('./routes/bookings');
+const managerRouter = require('./routes/manager');
+const adminRouter = require('./routes/admin');
 
 const app = express();
 
@@ -44,11 +48,12 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.get('/me', verifyToken, (req, res) => {
-  res.status(200).json({ user: req.user });
-});
-
+app.use('/me', meRouter);
 app.use('/categories', categoriesRouter);
+app.use('/packages', packagesRouter);
+app.use('/bookings', bookingsRouter);
+app.use('/manager', managerRouter);
+app.use('/admin', adminRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Not found' });
@@ -63,9 +68,16 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: 'Invalid JSON payload' });
   }
 
-  console.error(err);
+  if (err.code === 11000) {
+    return res.status(409).json({ error: 'Duplicate value already exists' });
+  }
 
   const status = err.status || err.statusCode || 500;
+
+  if (status >= 500) {
+    console.error(err);
+  }
+
   const message = status >= 500 ? 'Internal server error' : err.message;
 
   return res.status(status).json({ error: message });
