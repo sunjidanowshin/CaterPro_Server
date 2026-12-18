@@ -137,19 +137,33 @@ function nullableUrl(value, field) {
   return requiredUrl(value, field);
 }
 
-function nullablePhone(value, field = 'phone') {
-  if (value === null || value === '') {
-    return null;
-  }
-
+function requiredPhone(value, field = 'phone') {
   if (typeof value !== 'string') {
-    throw new HttpError(400, `${field} must be a string`);
+    throw new HttpError(400, `${field} is required`);
   }
 
   const text = value.trim();
 
   if (!/^\+?[0-9()\-\s]{6,25}$/.test(text)) {
     throw new HttpError(400, `${field} must be a valid phone number`);
+  }
+
+  return text;
+}
+
+function nullablePhone(value, field = 'phone') {
+  if (value === null || value === '') {
+    return null;
+  }
+
+  return requiredPhone(value, field);
+}
+
+function requiredEmail(value, field = 'email') {
+  const text = requiredString(value, field, { max: 254 });
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
+    throw new HttpError(400, `${field} must be a valid email address`);
   }
 
   return text;
@@ -242,7 +256,9 @@ module.exports = {
   requiredEnum,
   requiredUrl,
   nullableUrl,
+  requiredPhone,
   nullablePhone,
+  requiredEmail,
   parseObjectId,
   parseDate,
   parseFutureDate,
