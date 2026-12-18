@@ -7,6 +7,9 @@ const packagesRouter = require('./routes/packages');
 const bookingsRouter = require('./routes/bookings');
 const managerRouter = require('./routes/manager');
 const adminRouter = require('./routes/admin');
+const reviewsRouter = require('./routes/reviews');
+const contactRouter = require('./routes/contact');
+const partnerRequestsRouter = require('./routes/partnerRequests');
 
 const app = express();
 
@@ -27,6 +30,9 @@ app.use(
       return callback(null, allowedOrigins.includes(normalizedOrigin));
     },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    optionsSuccessStatus: 204,
   }),
 );
 app.use(express.json());
@@ -54,6 +60,9 @@ app.use('/packages', packagesRouter);
 app.use('/bookings', bookingsRouter);
 app.use('/manager', managerRouter);
 app.use('/admin', adminRouter);
+app.use('/reviews', reviewsRouter);
+app.use('/partner-requests', partnerRequestsRouter);
+app.use('/', contactRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Not found' });
