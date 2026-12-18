@@ -1,6 +1,6 @@
 # CaterPro Server
 
-Backend API for **CaterPro**, a catering service management platform that connects customers with catering managers. Customers discover packages, submit event booking requests, and track progress; managers manage packages and bookings; admins manage users, categories, packages, and bookings.
+Backend API for **CaterPro**, a catering service management platform that connects customers with catering managers. Customers discover packages, submit event booking requests, track progress, review completed services, and report booking issues; managers manage packages and bookings; admins manage users, managers, categories, packages, bookings, reports, partner requests, and contact messages.
 
 Built with Express and the official MongoDB Node.js driver in CommonJS.
 
@@ -18,7 +18,13 @@ Built with Express and the official MongoDB Node.js driver in CommonJS.
 - Customer booking history, booking details, and pending-only cancellation.
 - Manager accept/reject/progress actions limited to the owning manager.
 - Admin user search, role changes, account activation/deactivation, category CRUD, package moderation, and booking monitoring.
-- Seed script for the five starter categories and a CLI script to promote a registered user to admin.
+- Verified reviews for completed, paid bookings with package `avgRating` and `reviewCount`, public package reviews, featured reviews, and owner booking review lookup.
+- Booking issue reports for the booking's customer or manager, admin report resolution with notes, and admin-only booking flag moderation.
+- Admin manager directory with package/booking counts, manager detail profiles, and promotion of registered users to managers.
+- Partner request submission with one open request per user and admin approve/reject workflow.
+- Public contact form and newsletter subscription endpoints with admin message listing.
+- Security hardening: role and ownership checks on every protected route, server-managed fields, invalid ObjectId `400` responses, JSON `404`/error handlers, deactivated-user `403` enforcement, and MongoDB indexes for listings, reviews, transactions, reports, partner requests, and newsletter emails.
+- Seed script for the five starter categories and indexes, a CLI script to promote a registered user to admin, and a demo-data seed script for managers.
 
 ## Tech Stack and npm Packages
 
@@ -76,6 +82,7 @@ Never commit `.env`. It is listed in `.gitignore`; use `.env.example` as the tem
 | `npm run dev`                        | Start the API with file watching.                                                                           |
 | `npm start`                          | Start the API.                                                                                              |
 | `npm run seed`                       | Upsert the five starter categories and create indexes. Safe to run repeatedly.                              |
+| `npm run seed-demo -- <manager-email>` | Seed 12 demo packages and 6 sample reviews for an existing `manager` user (skips if the manager already has packages). |
 | `npm run make-admin -- <email>`      | Promote an existing BetterAuth user (matched by email) to `admin` and make sure the account is active.       |
 
 Seeded categories: Wedding Catering, Corporate Catering, Birthday Catering, Outdoor Catering, Family Gathering Catering.
@@ -85,6 +92,23 @@ The admin account must register first (through the client/BetterAuth), then be p
 ```bash
 npm run make-admin -- admin@example.com
 ```
+
+### Demo Data
+
+The demo seed requires an existing user whose role is `manager`:
+
+```bash
+npm run seed-demo -- manager@example.com
+```
+
+- Errors if the email is missing/unknown or the user's role is not `manager`.
+- Skips the run if that manager already owns packages.
+- Ensures the five starter categories exist, then inserts 12 available packages across all five categories (2-3 per category), priced BDT 350-1800, with `minGuests` 20-100, 6-8 menu items each, valid `foodCategory` values, and 6 featured packages.
+- If the `reviews` collection is empty, inserts 6 sample reviews linked to demo packages with sample customer names.
+
+### CORS and Errors
+
+CORS only allows origins listed in `CLIENT_URL` (comma-separated origins are supported), sends credentials, allows the `Authorization` and `Content-Type` headers, and handles `OPTIONS` preflight requests. Unknown routes return JSON `404` (`{ "error": "Not found" }`), invalid JSON returns `400`, invalid ObjectId route params return `400`, duplicate-key conflicts return `409`, and unexpected failures return a generic `500` JSON error.
 
 ## Authentication
 
@@ -108,9 +132,9 @@ Errors are returned as JSON in the form:
 
 | Role       | Capabilities                                                                                              |
 | ---------- | --------------------------------------------------------------------------------------------------------- |
-| `customer` | Browse packages, create bookings, view own bookings, cancel own pending bookings, update own profile.      |
-| `manager`  | Manage own packages, view own bookings, accept/reject pending bookings, update progress on confirmed ones.|
-| `admin`    | Manage users, categories, all packages, and view all bookings. Cannot change or deactivate own account.   |
+| `customer` | Browse packages, create bookings, view/cancel own bookings, review own completed paid bookings, report own bookings, request partner onboarding, update own profile. |
+| `manager`  | Manage own packages, view own bookings, accept/reject pending bookings, advance confirmed bookings, report own bookings, update business profile. |
+| `admin`    | Manage users, managers, categories, packages, bookings, reports, booking flags, partner requests, and contact messages. Cannot change or deactivate own account. |
 
 ## Routes
 
@@ -124,6 +148,12 @@ Errors are returned as JSON in the form:
 | `GET`  | `/packages`              | List available packages with filtering, sorting, and pagination. Returns `{ items, total, page, pages }`.       |
 | `GET`  | `/packages/featured`     | Up to 6 featured available packages: `{ "items": [...], "total": 3 }`.                                          |
 | `GET`  | `/packages/:id`          | Public details of an available package: `{ "package": {...} }`. Hidden or missing packages return `404`.       |
+| `GET`  | `/reviews/featured`      | Latest 6 reviews with `rating >= 4`: `{ "items": [...], "reviews": [...], "total": n }`.                        |
+| `GET`  | `/reviews/package/:packageId` | Public reviews for an available package with `items`, `reviews`, `total`, `reviewCount`, `avgRating`, and `averageRating`. |
+| `POST` | `/contact`               | Submit a public contact message `{ name, email, message }`. Returns `201` with `{ message, contactMessage }`.   |
+| `POST` | `/newsletter`            | Subscribe an email `{ email }`. Duplicate emails return `409` (case-insensitive).                               |
+
+`GET /packages`, `GET /packages/featured`, and `GET /packages/:id` package responses include `avgRating` and `reviewCount` computed from the `reviews` collection (`0` when there are no reviews).
 
 `GET /packages` query parameters:
 
@@ -164,6 +194,7 @@ GET /packages?search=wedding&category=Wedding+Catering&minPrice=300&maxPrice=100
 | `GET`   | `/bookings/my`            | List own bookings. Returns `{ items, total, page, pages }`.                                     |
 | `GET`   | `/bookings/:id`           | View a booking. Owners, the owning manager, and admins may view it; others receive `403`.       |
 | `PATCH` | `/bookings/:id/cancel`    | Cancel own booking only while `status` is `pending`. Otherwise returns `409`.                   |
+| `POST`  | `/bookings/:id/report`    | Report a booking issue `{ reason }` (10-300 chars). Only that booking's customer or manager may report it. |
 
 `POST /bookings` body:
 
@@ -187,6 +218,31 @@ Booking rules:
 - New bookings start with `status: "pending"` and `paymentStatus: "pending"`.
 
 `GET /bookings/my` supports `status`, `paymentStatus`, `eventDate` (`YYYY-MM-DD`), `search`, `page`, and `limit`.
+
+Flagged bookings (`flagged: true`) are visible to admins only. They are excluded from customer and manager booking lists and return `404` on customer/manager booking detail, cancellation, workflow, reporting, and review-creation endpoints.
+
+### Reviews
+
+| Method | Route                       | Description                                                                                       |
+| ------ | --------------------------- | ------------------------------------------------------------------------------------------------- |
+| `POST` | `/reviews`                  | `customer` creates a review for their own booking: `{ bookingId, rating, comment }`. Returns `201` with `{ review }`. |
+| `GET`  | `/reviews/booking/:bookingId` | Authenticated booking owner (or admin): returns `{ review }` or `{ review: null }`. Non-owners receive `403`. |
+| `GET`  | `/reviews/package/:packageId` | Public list of reviews for an available package.                                                |
+| `GET`  | `/reviews/featured`         | Public latest 6 reviews with `rating >= 4`.                                                       |
+
+Review rules:
+
+- Only the booking's `customer` may submit a review; other roles or customers receive `403`.
+- The booking must be `completed` and have `paymentStatus: "paid"` (otherwise `409`).
+- `rating` must be an integer from `1` to `5`; `comment` must be 5-300 characters.
+- One review per booking (duplicate attempts return `409`).
+- The server saves `customerName`, `customerImage`, `packageId`, and `packageName` from the authenticated user and booking; client-supplied ownership or package fields are ignored.
+
+### Partner Requests
+
+| Method | Route | Description                                                                                         |
+| ------ | ----- | --------------------------------------------------------------------------------------------------- |
+| `POST` | `/partner-requests` | Any logged-in user submits `{ businessName, phone, address, message }`. A user may have only one `open` request at a time (`409` otherwise). |
 
 ### Manager Packages and Bookings (`manager` role)
 
@@ -238,7 +294,17 @@ Accepting, rejecting, or updating a booking owned by another manager returns `40
 | `GET`    | `/admin/packages`            | List all packages across managers. Supports `search`, `category`, `status`, `featured`, `managerId`, `minPrice`, `maxPrice`, `sort`, `page`, `limit`. |
 | `PATCH`  | `/admin/packages/:id`        | Update any package field, including `status` and `featured`.                                          |
 | `DELETE` | `/admin/packages/:id`        | Delete a package, or hide it with `status: "hidden"` when it has bookings.                            |
-| `GET`    | `/admin/bookings`            | List all bookings. Supports `search`, `managerId`, `eventDate`, `paymentStatus`, `status`, `page`, `limit`. |
+| `GET`    | `/admin/bookings`            | List all bookings (including flagged). Supports `search`, `managerId`, `eventDate`, `paymentStatus`, `status`, `flagged`, `page`, `limit`. |
+| `PATCH`  | `/admin/bookings/:id/flag`   | Flag/unflag a booking. Body: `{ "flagged": true \| false }`.                                        |
+| `GET`    | `/admin/reports`             | List booking reports. Supports `status` (`open` or `resolved`), `page`, `limit`.                     |
+| `PATCH`  | `/admin/reports/:id`         | Update a report. Body: `{ "status": "open" \| "resolved", "adminNote": "..." }` (note optional, max 1000 chars). |
+| `GET`    | `/admin/managers`            | List manager users with `name`, `email`, `businessName`, `active`, `packagesCount`, and `bookingsCount`. |
+| `GET`    | `/admin/managers/:id`        | Manager profile plus `packages` and `bookings` arrays and counts. Customers/unknown ids return `404`. |
+| `POST`   | `/admin/managers`            | Promote an existing registered user by `{ "email": "..." }`. Missing user returns `404`; existing manager/admin returns `409`. |
+| `GET`    | `/admin/partner-requests`    | List partner requests. Supports `status` (`open`, `approved`, `rejected`), `page`, `limit`.          |
+| `PATCH`  | `/admin/partner-requests/:id/approve` | Approve an open partner request, set the user's role to `manager`, and mark status `approved`.  |
+| `PATCH`  | `/admin/partner-requests/:id/reject`  | Reject an open partner request and mark status `rejected`.                                       |
+| `GET`    | `/admin/messages`            | List contact-form messages. Supports `page`, `limit`.                                               |
 
 `GET /admin/bookings` filters:
 
@@ -247,8 +313,17 @@ Accepting, rejecting, or updating a booking owned by another manager returns `40
 - `eventDate`: `YYYY-MM-DD` (UTC day range).
 - `paymentStatus`: `pending`, `paid`, `failed`, `refunded`.
 - `status`: `pending`, `confirmed`, `preparation`, `in_progress`, `completed`, `rejected`, `cancelled`.
+- `flagged`: `true` or `false`.
 
-Admins cannot change their own role or deactivate their own account (`400`).
+Partner request and report state rules:
+
+- Only `open` partner requests can be approved or rejected; already processed requests return `409`.
+- Approving a request for an `admin` account returns `409` to avoid demoting admins.
+- Rejected requests do not change the user's role; the user may submit a new request.
+- Reports start with `status: "open"`; admins can resolve/reopen them and optionally store `adminNote`.
+- Flagged bookings are visible only to admins; customers and managers cannot list or access them.
+
+Admins cannot change their own role or deactivate their own account (`400`). Deactivated users (`active: false` or `banned: true`) receive `403` from `verifyToken` on every protected request.
 
 ## Response Shape Examples
 
@@ -319,17 +394,27 @@ src/
     validation.js        Shared input/query validation helpers
     users.js             BetterAuth user lookups and serializers
     categories.js        Category validation and serializer
-    packages.js          Package validation, filters, pagination, serializer
+    packages.js          Package validation, filters, pagination, rating stats
     bookings.js          Booking validation, pricing, filters, status flow
+    reviews.js           Review validation, serializers, package rating stats
+    reports.js           Booking report validation and serializer
+    partnerRequests.js   Partner request validation and serializer
+    messages.js          Contact message and newsletter validation/serializers
+    indexes.js           MongoDB index creation for all collections
   routes/
     me.js                GET/PATCH /me
     categories.js        GET /categories
     packages.js          Public package routes and manager package CRUD
-    bookings.js          Customer booking routes and manager accept/reject/status
+    bookings.js          Customer booking routes, manager workflow, booking reports
     manager.js           GET /manager/bookings
+    reviews.js           Review creation and public/owner review routes
+    partnerRequests.js   POST /partner-requests
+    contact.js           POST /contact and POST /newsletter
     admin.js             /admin/* routes
 scripts/
   seed.js                Seeds five categories and creates indexes
+  seed-categories.js     Shared starter category upsert helper
+  seed-demo.js           Seeds 12 demo packages and sample reviews for a manager
   make-admin.js          Promotes a registered user to admin
 .env.example             Environment variable template
 ```
@@ -342,7 +427,8 @@ This project is ready for Vercel's zero-configuration Express support. `src/app.
 2. Import the repository at [vercel.com/new](https://vercel.com/new).
 3. Add `MONGODB_URI` and `CLIENT_URL` (your deployed frontend origin, or comma-separated origins) in the project's environment variables. `PORT` is not needed on Vercel.
 4. Deploy with the default build settings.
-5. Run `npm run seed` locally against the production `MONGODB_URI` (or seed through your database tooling) to create starter categories.
+5. Run `npm run seed` locally against the production `MONGODB_URI` (or seed through your database tooling) to create starter categories and indexes.
 6. Register the admin account through the deployed client, then run `npm run make-admin -- <admin-email>` locally with the production `MONGODB_URI`.
+7. Optionally seed demo packages/reviews for a registered manager with `npm run seed-demo -- <manager-email>`.
 
 Make sure your MongoDB deployment accepts connections from Vercel.
