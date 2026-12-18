@@ -1,8 +1,14 @@
-const { escapeRegex, requiredString, requiredUrl } = require('./validation');
+const {
+  escapeRegex,
+  requireObjectBody,
+  requiredString,
+  requiredUrl,
+} = require('./validation');
 
 const CATEGORIES_COLLECTION = 'categories';
 
 function validateCategoryInput(body, { partial = false } = {}) {
+  requireObjectBody(body);
   const data = {};
 
   if (!partial || body.name !== undefined) {
@@ -35,8 +41,22 @@ async function findCategoryByName(db, name, excludeId) {
   return db.collection(CATEGORIES_COLLECTION).findOne(filter);
 }
 
+function toCategory(doc) {
+  if (!doc) {
+    return null;
+  }
+
+  const { _id, ...rest } = doc;
+
+  return {
+    ...rest,
+    id: _id != null ? String(_id) : rest.id ?? null,
+  };
+}
+
 module.exports = {
   CATEGORIES_COLLECTION,
   validateCategoryInput,
   findCategoryByName,
+  toCategory,
 };

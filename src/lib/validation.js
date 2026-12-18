@@ -88,16 +88,20 @@ function requiredInteger(value, field, { min = 0, max = Number.MAX_SAFE_INTEGER 
   return number;
 }
 
-function optionalBoolean(value, field) {
-  if (value === undefined) {
-    return undefined;
-  }
-
+function requiredBoolean(value, field) {
   if (typeof value !== 'boolean') {
     throw new HttpError(400, `${field} must be a boolean`);
   }
 
   return value;
+}
+
+function optionalBoolean(value, field) {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return requiredBoolean(value, field);
 }
 
 function requiredEnum(value, field, allowed) {
@@ -159,7 +163,7 @@ function parseObjectId(value, field = 'id') {
   return new ObjectId(value);
 }
 
-function parseFutureDate(value, field = 'eventDate') {
+function parseDate(value, field = 'date') {
   if (typeof value !== 'string' && !(value instanceof Date)) {
     throw new HttpError(400, `${field} must be a valid date`);
   }
@@ -169,6 +173,12 @@ function parseFutureDate(value, field = 'eventDate') {
   if (Number.isNaN(date.getTime())) {
     throw new HttpError(400, `${field} must be a valid date`);
   }
+
+  return date;
+}
+
+function parseFutureDate(value, field = 'eventDate') {
+  const date = parseDate(value, field);
 
   if (date.getTime() <= Date.now()) {
     throw new HttpError(400, `${field} must be in the future`);
@@ -227,12 +237,14 @@ module.exports = {
   optionalString,
   requiredNumber,
   requiredInteger,
+  requiredBoolean,
   optionalBoolean,
   requiredEnum,
   requiredUrl,
   nullableUrl,
   nullablePhone,
   parseObjectId,
+  parseDate,
   parseFutureDate,
   parsePagination,
   parseQueryNumber,
