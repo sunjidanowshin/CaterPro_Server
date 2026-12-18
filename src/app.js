@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const { pingDb } = require('./db');
 const { verifyToken } = require('./middleware/auth');
+const categoriesRouter = require('./routes/categories');
 
 const app = express();
 
@@ -46,6 +47,8 @@ app.get('/health', async (req, res) => {
 app.get('/me', verifyToken, (req, res) => {
   res.status(200).json({ user: req.user });
 });
+
+app.use('/categories', categoriesRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Not found' });
