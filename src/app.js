@@ -10,6 +10,7 @@ const adminRouter = require('./routes/admin');
 const reviewsRouter = require('./routes/reviews');
 const contactRouter = require('./routes/contact');
 const partnerRequestsRouter = require('./routes/partnerRequests');
+const aiRouter = require('./routes/ai');
 
 const app = express();
 
@@ -62,6 +63,7 @@ app.use('/manager', managerRouter);
 app.use('/admin', adminRouter);
 app.use('/reviews', reviewsRouter);
 app.use('/partner-requests', partnerRequestsRouter);
+app.use('/ai', aiRouter);
 app.use('/', contactRouter);
 
 app.use((req, res) => {

@@ -23,6 +23,7 @@ Built with Express and the official MongoDB Node.js driver in CommonJS.
 - Admin manager directory with package/booking counts, manager detail profiles, and promotion of registered users to managers.
 - Partner request submission with one open request per user and admin approve/reject workflow.
 - Public contact form and newsletter subscription endpoints with admin message listing.
+- CaterPro Assistant AI chat route using live package data with automatic Gemini model fallback (`GEMINI_MODEL`, then `gemini-3.5-flash`, then `gemini-2.5-flash`).
 - Security hardening: role and ownership checks on every protected route, server-managed fields, invalid ObjectId `400` responses, JSON `404`/error handlers, deactivated-user `403` enforcement, and MongoDB indexes for listings, reviews, transactions, reports, partner requests, and newsletter emails.
 - Seed script for the five starter categories and indexes, a CLI script to promote a registered user to admin, and a demo-data seed script for managers.
 
@@ -72,6 +73,8 @@ The server listens on `http://localhost:5000` by default.
 | `PORT`        | No       | Local port. Defaults to `5000`.                                            |
 | `CLIENT_URL`  | Yes      | Frontend origin for CORS and BetterAuth JWKS (`CLIENT_URL/api/auth/jwks`). |
 | `MONGODB_URI` | Yes      | MongoDB connection string. The app always uses the `caterpro` database.    |
+| `GEMINI_API_KEY` | Yes (for AI chat) | Google Gemini API key used by `POST /ai/chat`. Never expose it to the client. |
+| `GEMINI_MODEL` | No       | Primary Gemini model. Defaults to `gemini-3.5-flash-lite` in `.env.example`. |
 
 Never commit `.env`. It is listed in `.gitignore`; use `.env.example` as the template.
 
@@ -152,6 +155,7 @@ Errors are returned as JSON in the form:
 | `GET`  | `/reviews/package/:packageId` | Public reviews for an available package with `items`, `reviews`, `total`, `reviewCount`, `avgRating`, and `averageRating`. |
 | `POST` | `/contact`               | Submit a public contact message `{ name, email, message }`. Returns `201` with `{ message, contactMessage }`.   |
 | `POST` | `/newsletter`            | Subscribe an email `{ email }`. Duplicate emails return `409` (case-insensitive).                               |
+| `POST` | `/ai/chat`               | CaterPro Assistant chat `{ message, history? }`. Returns `{ reply, model }`; falls back through Gemini models and returns a friendly message if all fail. |
 
 `GET /packages`, `GET /packages/featured`, and `GET /packages/:id` package responses include `avgRating` and `reviewCount` computed from the `reviews` collection (`0` when there are no reviews).
 
@@ -400,6 +404,7 @@ src/
     reports.js           Booking report validation and serializer
     partnerRequests.js   Partner request validation and serializer
     messages.js          Contact message and newsletter validation/serializers
+    ai.js                Gemini chat client with model fallback list
     indexes.js           MongoDB index creation for all collections
   routes/
     me.js                GET/PATCH /me
@@ -410,6 +415,7 @@ src/
     reviews.js           Review creation and public/owner review routes
     partnerRequests.js   POST /partner-requests
     contact.js           POST /contact and POST /newsletter
+    ai.js                POST /ai/chat
     admin.js             /admin/* routes
 scripts/
   seed.js                Seeds five categories and creates indexes
