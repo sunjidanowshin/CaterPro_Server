@@ -14,6 +14,11 @@ const {
   buildBookingFilter,
   listBookings,
 } = require('../lib/bookings');
+const {
+  REPORTS_COLLECTION,
+  validateReportInput,
+  toReport,
+} = require('../lib/reports');
 
 const router = express.Router();
 
@@ -88,6 +93,7 @@ router.get(
     const db = await getDb();
     const filter = buildBookingFilter({ ...req.query, managerId: undefined });
     filter.customerId = String(req.user.id);
+    filter.flagged = { $ne: true };
     const result = await listBookings(db, filter, req.query);
     res.status(200).json(result);
   }),
@@ -106,6 +112,11 @@ router.get(
     }
 
     const role = req.user.role;
+
+    if (booking.flagged === true && role !== 'admin') {
+      throw new HttpError(404, 'Booking not found');
+    }
+
     const userId = String(req.user.id);
     const isOwner =
       (role === 'customer' && String(booking.customerId) === userId) ||
@@ -130,7 +141,7 @@ router.patch(
     const collection = db.collection(BOOKINGS_COLLECTION);
     const booking = await collection.findOne({ _id: id });
 
-    if (!booking) {
+    if (!booking || booking.flagged === true) {
       throw new HttpError(404, 'Booking not found');
     }
 
@@ -163,7 +174,7 @@ router.patch(
     const collection = db.collection(BOOKINGS_COLLECTION);
     const booking = await collection.findOne({ _id: id });
 
-    if (!booking) {
+    if (!booking || booking.flagged === true) {
       throw new HttpError(404, 'Booking not found');
     }
 
@@ -196,7 +207,7 @@ router.patch(
     const collection = db.collection(BOOKINGS_COLLECTION);
     const booking = await collection.findOne({ _id: id });
 
-    if (!booking) {
+    if (!booking || booking.flagged === true) {
       throw new HttpError(404, 'Booking not found');
     }
 
@@ -230,7 +241,7 @@ router.patch(
     const collection = db.collection(BOOKINGS_COLLECTION);
     const booking = await collection.findOne({ _id: id });
 
-    if (!booking) {
+    if (!booking || booking.flagged === true) {
       throw new HttpError(404, 'Booking not found');
     }
 
@@ -260,6 +271,54 @@ router.patch(
 
     const updated = await collection.findOne({ _id: id });
     res.status(200).json({ booking: toBooking(updated) });
+  }),
+);
+
+router.post(
+  '/:id/report',
+  verifyToken,
+  asyncHandler(async (req, res) => {
+    const id = parseObjectId(req.params.id, 'id');
+    const { reason } = validateReportInput(req.body);
+    const db = await getDb();
+    const booking = await db.collection(BOOKINGS_COLLECTION).findOne({ _id: id });
+
+    if (!booking || booking.flagged === true) {
+      throw new HttpError(404, 'Booking not found');
+    }
+
+    const role = req.user.role;
+    const userId = String(req.user.id);
+    const isCustomer =
+      role === 'customer' && String(booking.customerId) === userId;
+    const isManager = role === 'manager' && String(booking.managerId) === userId;
+
+    if (!isCustomer && !isManager) {
+      throw new HttpError(
+        403,
+        'Only the customer or manager of this booking can report it',
+      );
+    }
+
+    const now = new Date();
+    const doc = {
+      bookingId: booking._id,
+      packageId: booking.packageId ?? null,
+      packageName: booking.packageName ?? '',
+      customerId: String(booking.customerId ?? ''),
+      managerId: String(booking.managerId ?? ''),
+      reporterId: userId,
+      reporterName: req.user.name ?? '',
+      reporterRole: role,
+      reason,
+      status: 'open',
+      adminNote: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const result = await db.collection(REPORTS_COLLECTION).insertOne(doc);
+    res.status(201).json({ report: toReport({ ...doc, _id: result.insertedId }) });
   }),
 );
 

@@ -13,6 +13,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const db = await getDb();
     const filter = buildBookingFilter(req.query, { managerId: req.user.id });
+    filter.flagged = { $ne: true };
     const result = await listBookings(db, filter, req.query);
     res.status(200).json(result);
   }),

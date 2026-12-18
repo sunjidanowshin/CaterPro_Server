@@ -100,6 +100,16 @@ function buildBookingFilter(query, { managerId } = {}) {
     filter.eventDate = { $gte: start, $lt: end };
   }
 
+  if (query.flagged !== undefined && query.flagged !== '') {
+    if (query.flagged === 'true' || query.flagged === true) {
+      filter.flagged = true;
+    } else if (query.flagged === 'false' || query.flagged === false) {
+      filter.flagged = { $ne: true };
+    } else {
+      throw new HttpError(400, 'flagged must be true or false');
+    }
+  }
+
   if (query.search !== undefined && String(query.search).trim() !== '') {
     const search = requiredString(query.search, 'search', { max: 120 });
     const regex = { $regex: escapeRegex(search), $options: 'i' };
