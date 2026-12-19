@@ -123,7 +123,7 @@ async function getManagerStats(db, userId) {
               {
                 $match: {
                   status: 'completed',
-                  paymentStatus: { $ne: 'paid' },
+                  paymentStatus: { $nin: ['paid', 'refunded'] },
                 },
               },
               {
@@ -370,7 +370,7 @@ async function getAdminStats(db) {
                 {
                   $match: {
                     status: 'completed',
-                    paymentStatus: { $ne: 'paid' },
+                    paymentStatus: { $nin: ['paid', 'refunded'] },
                   },
                 },
                 { $sort: { createdAt: -1, _id: -1 } },
