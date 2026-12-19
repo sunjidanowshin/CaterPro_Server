@@ -16,6 +16,9 @@ Built with Express and the official MongoDB Node.js driver in CommonJS.
 - Manager package CRUD with ownership checks; packages with bookings are hidden instead of deleted.
 - Server-priced booking requests with package snapshots and a strict event progress workflow.
 - Customer booking history, booking details, and pending-only cancellation.
+- Stripe Checkout payments in test mode for completed, unpaid bookings with server-side BDT-to-USD conversion, transaction records, idempotent verification, customer/manager payment history, owner-scoped payment detail, and admin refunds.
+- Customer, manager, and admin analytics computed with MongoDB aggregation pipelines, including revenue, monthly revenue, status distribution, popular packages, awaiting-payment bookings, and bookings per manager.
+- In-app notifications for new bookings, accepted/rejected bookings, preparation/in-progress/completed updates, and successful payments, with latest-20 listing and mark-all-read.
 - Manager accept/reject/progress actions limited to the owning manager.
 - Admin user search, role changes, account activation/deactivation, category CRUD, package moderation, and booking monitoring.
 - Verified reviews for completed, paid bookings with package `avgRating` and `reviewCount`, public package reviews, featured reviews, and owner booking review lookup.
@@ -24,7 +27,7 @@ Built with Express and the official MongoDB Node.js driver in CommonJS.
 - Partner request submission with one open request per user and admin approve/reject workflow.
 - Public contact form and newsletter subscription endpoints with admin message listing.
 - CaterPro Assistant AI chat route using live package data with automatic Gemini model fallback (`GEMINI_MODEL`, then `gemini-3.5-flash`, then `gemini-2.5-flash`).
-- Security hardening: role and ownership checks on every protected route, server-managed fields, invalid ObjectId `400` responses, JSON `404`/error handlers, deactivated-user `403` enforcement, and MongoDB indexes for listings, reviews, transactions, reports, partner requests, and newsletter emails.
+- Security hardening: role and ownership checks on every protected route, server-managed fields, invalid ObjectId `400` responses, JSON `404`/error handlers, deactivated-user `403` enforcement, and MongoDB indexes for listings, reviews, transactions, reports, partner requests, newsletter emails, and notifications.
 - Seed script for the five starter categories and indexes, a CLI script to promote a registered user to admin, and a demo-data seed script for managers.
 
 ## Tech Stack and npm Packages
@@ -32,6 +35,7 @@ Built with Express and the official MongoDB Node.js driver in CommonJS.
 - Node.js 20.19+
 - `express` 5
 - `mongodb` (official Node.js driver)
+- `stripe` (Stripe Checkout sessions and refunds in test mode)
 - `jose` (JWT verification against BetterAuth JWKS)
 - `cors`
 - `dotenv`
@@ -75,8 +79,10 @@ The server listens on `http://localhost:5000` by default.
 | `MONGODB_URI` | Yes      | MongoDB connection string. The app always uses the `caterpro` database.    |
 | `GEMINI_API_KEY` | Yes (for AI chat) | Google Gemini API key used by `POST /ai/chat`. Never expose it to the client. |
 | `GEMINI_MODEL` | No       | Primary Gemini model. Defaults to `gemini-3.5-flash-lite` in `.env.example`. |
+| `STRIPE_SECRET_KEY` | Yes (for payments) | Stripe **test mode** secret key used for Checkout Sessions and refunds. Never expose it to the client. |
+| `USD_RATE`    | Yes (for payments) | BDT per 1 USD (positive number). Booking totals in BDT are divided by this rate when creating Stripe Checkout Sessions. |
 
-Never commit `.env`. It is listed in `.gitignore`; use `.env.example` as the template.
+Never commit `.env`. It is listed in `.gitignore`; use `.env.example` as the template. Use Stripe test keys only; no webhook is required because verification happens through `POST /payments/verify`.
 
 ## Scripts
 
@@ -135,9 +141,9 @@ Errors are returned as JSON in the form:
 
 | Role       | Capabilities                                                                                              |
 | ---------- | --------------------------------------------------------------------------------------------------------- |
-| `customer` | Browse packages, create bookings, view/cancel own bookings, review own completed paid bookings, report own bookings, request partner onboarding, update own profile. |
-| `manager`  | Manage own packages, view own bookings, accept/reject pending bookings, advance confirmed bookings, report own bookings, update business profile. |
-| `admin`    | Manage users, managers, categories, packages, bookings, reports, booking flags, partner requests, and contact messages. Cannot change or deactivate own account. |
+| `customer` | Browse packages, create bookings, view/cancel own bookings, pay for own completed bookings through Stripe Checkout, verify payments, view own transactions/stats/notifications, review own completed paid bookings, report own bookings, request partner onboarding, update own profile. |
+| `manager` | Manage own packages, view own bookings, view own payment history/stats/notifications, accept/reject pending bookings, advance confirmed bookings, report own bookings, update business profile. |
+| `admin` | Manage users, managers, categories, packages, bookings, reports, booking flags, partner requests, and contact messages; view all transactions, issue Stripe refunds, view platform analytics. Cannot change or deactivate own account. |
 
 ## Routes
 
@@ -225,6 +231,42 @@ Booking rules:
 
 Flagged bookings (`flagged: true`) are visible to admins only. They are excluded from customer and manager booking lists and return `404` on customer/manager booking detail, cancellation, workflow, reporting, and review-creation endpoints.
 
+### Customer Payments
+
+| Method | Route                | Description                                                                                                  |
+| ------ | -------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `POST` | `/payments/checkout` | `customer` starts Stripe Checkout for an own completed, unpaid booking: `{ bookingId }`. Returns `201` with `{ url, sessionUrl, sessionId, transaction }`. |
+| `POST` | `/payments/verify`   | `customer` verifies an own Checkout Session: `{ sessionId }`. Returns `200` with `{ transaction, booking }`. |
+| `GET`  | `/payments/my`       | List the customer's own transactions. Supports `status`, `page`, `limit`.                                    |
+| `GET`  | `/payments/manager`  | List transactions for the logged-in manager's bookings. Supports `status`, `page`, `limit`.                  |
+| `GET`  | `/payments/:id`      | View a transaction. Allowed for its customer, its manager, or an admin; others receive `403`.                |
+
+Payment rules:
+
+- Checkout is allowed only for the customer's own booking with `status: "completed"` and `paymentStatus` not `"paid"`.
+- Only one transaction is allowed per booking (`409` on a second checkout). Managers can never set a booking as paid.
+- The backend reads `totalAmount` from the booking (BDT), converts it to USD using `USD_RATE` (BDT per USD), and creates a Stripe Checkout Session in test mode with `success_url = CLIENT_URL/payment/success?session_id={CHECKOUT_SESSION_ID}` and `cancel_url = CLIENT_URL/payment/cancel`.
+- New transactions store `transactionId` (`TXN-...`), `bookingId`, `customerId`, `managerId`, `amount` (BDT), `method: "card"`, `status: "pending"`, `sessionId`, and `createdAt`.
+- Verify retrieves the session from Stripe. If `payment_status` is `paid` for that customer's transaction, the transaction and booking are atomically updated to `paid` only when not already paid/refunded; repeated calls do nothing and do not duplicate notifications. If not paid, a pending transaction (and its booking if still unpaid) is marked `failed`. A paid verification also saves the Stripe payment intent for refunds.
+- Refunded transactions are never downgraded by repeated verification.
+
+### Notifications
+
+| Method  | Route                       | Description                                                                                         |
+| ------- | --------------------------- | --------------------------------------------------------------------------------------------------- |
+| `GET`   | `/notifications`            | Authenticated user's own notifications, newest first, limited to the latest 20. Returns `{ items, notifications, unreadCount }`. |
+| `PATCH` | `/notifications/read-all`   | Mark all of the authenticated user's unread notifications as read. Returns `{ message, updated, modifiedCount, unreadCount: 0 }`. |
+
+Notifications are stored in the `notifications` collection with `userId`, `type`, `title`, `message`, `bookingId`, `transactionId`, `metadata`, `read`, `createdAt`, and `updatedAt`.
+
+Notification events:
+
+- New booking created → manager (`new_booking`).
+- Booking accepted → customer (`booking_accepted`).
+- Booking rejected → customer (`booking_rejected`).
+- Progress set to `preparation`, `in_progress`, or `completed` → customer (`booking_preparation`, `booking_in_progress`, `booking_completed`).
+- Payment verified as paid → customer (`payment_success`, created once per payment).
+
 ### Reviews
 
 | Method | Route                       | Description                                                                                       |
@@ -283,7 +325,7 @@ pending → rejected
 pending → cancelled (by customer)
 ```
 
-Accepting, rejecting, or updating a booking owned by another manager returns `403`. Invalid transitions return `409`. `paymentStatus` remains `pending` after completion; managers cannot mark it as paid.
+Accepting, rejecting, or updating a booking owned by another manager returns `403`. Invalid transitions return `409`. `paymentStatus` remains `pending` after completion until the customer completes Stripe payment verification; managers cannot mark it as paid.
 
 ### Admin (`admin` role)
 
@@ -309,6 +351,8 @@ Accepting, rejecting, or updating a booking owned by another manager returns `40
 | `PATCH`  | `/admin/partner-requests/:id/approve` | Approve an open partner request, set the user's role to `manager`, and mark status `approved`.  |
 | `PATCH`  | `/admin/partner-requests/:id/reject`  | Reject an open partner request and mark status `rejected`.                                       |
 | `GET`    | `/admin/messages`            | List contact-form messages. Supports `page`, `limit`.                                               |
+| `GET`    | `/admin/transactions`        | List all payment transactions. Supports `status` (`pending`, `paid`, `failed`, `refunded`), `page`, `limit`. Returns `{ items, transactions, total, page, pages }`. |
+| `PATCH`  | `/admin/transactions/:id/refund` | Refund a paid transaction through Stripe, set transaction status to `refunded`, and set booking `paymentStatus` to `refunded`. Pending/failed transactions return `409`; already-refunded transactions return `200` with `alreadyRefunded: true` without another Stripe refund. |
 
 `GET /admin/bookings` filters:
 
@@ -328,6 +372,23 @@ Partner request and report state rules:
 - Flagged bookings are visible only to admins; customers and managers cannot list or access them.
 
 Admins cannot change their own role or deactivate their own account (`400`). Deactivated users (`active: false` or `banned: true`) receive `403` from `verifyToken` on every protected request.
+
+## Analytics
+
+All analytics are computed with MongoDB aggregation pipelines only.
+
+| Method | Route             | Role       | Fields returned                                                                                                                                                                                                                      |
+| ------ | ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET`  | `/stats/customer` | `customer` | `totalBookings`, `pending`, `confirmed`, `completed`, `totalPaid`, `recentBookings` (latest 5; also exposed as `recent`).                                                                                                            |
+| `GET`  | `/stats/manager`  | `manager`  | `totalPackages`, `totalRequests`, `confirmed`, `completed`, `totalRevenue`, `awaitingPayment: { count, amount }`, `successfulTransactions`, `monthlyRevenue: [{ month, revenue }]`, `statusDistribution: [{ status, count }]`, `popularPackages: [{ name, count }]`. |
+| `GET`  | `/stats/admin`    | `admin`    | `totalCustomers`, `totalManagers`, `totalPackages`, `totalBookings`, `completedEvents`, `totalRevenue`, `monthlyRevenue: [{ month, revenue }]`, `statusDistribution: [{ status, count }]`, `popularPackages: [{ name, count }]`, `bookingsPerManager: [{ manager, count }]`, `awaitingPayment` (completed unpaid booking list). |
+
+Analytics rules:
+
+- Customer stats are scoped to the logged-in customer's own unflagged bookings; manager stats to the logged-in manager's own unflagged bookings, packages, and transactions; admin stats are platform-wide.
+- Revenue metrics sum `amount` for transactions with `status: "paid"` (refunded, failed, and pending transactions are excluded). `monthlyRevenue.month` uses `YYYY-MM` from `paidAt` (falling back to `createdAt`).
+- `awaitingPayment` means bookings with `status: "completed"` and `paymentStatus` neither `"paid"` nor `"refunded"`.
+- `statusDistribution` and `popularPackages` are sorted by count descending; `monthlyRevenue` is sorted by month ascending.
 
 ## Response Shape Examples
 
@@ -405,18 +466,24 @@ src/
     partnerRequests.js   Partner request validation and serializer
     messages.js          Contact message and newsletter validation/serializers
     ai.js                Gemini chat client with model fallback list
+    payments.js          Stripe client, checkout/verify validation, transaction helpers
+    stats.js             Customer, manager, and admin aggregation pipelines
+    notifications.js     Notification creation helper and serializer
     indexes.js           MongoDB index creation for all collections
   routes/
     me.js                GET/PATCH /me
     categories.js        GET /categories
     packages.js          Public package routes and manager package CRUD
-    bookings.js          Customer booking routes, manager workflow, booking reports
+    bookings.js          Customer booking routes, manager workflow, booking reports, notifications
     manager.js           GET /manager/bookings
     reviews.js           Review creation and public/owner review routes
     partnerRequests.js   POST /partner-requests
     contact.js           POST /contact and POST /newsletter
     ai.js                POST /ai/chat
-    admin.js             /admin/* routes
+    payments.js          Stripe checkout, verify, customer/manager transaction lists, detail
+    stats.js             GET /stats/customer, /stats/manager, /stats/admin
+    notifications.js     GET /notifications and PATCH /notifications/read-all
+    admin.js             /admin/* routes including transactions and refunds
 scripts/
   seed.js                Seeds five categories and creates indexes
   seed-categories.js     Shared starter category upsert helper
