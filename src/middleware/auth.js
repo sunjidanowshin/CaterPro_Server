@@ -1,4 +1,9 @@
-const { getUserById, isUserActive, toPublicUser } = require('../lib/users');
+const {
+  getUserById,
+  getUserByEmail,
+  isUserActive,
+  toPublicUser,
+} = require('../lib/users');
 
 let josePromise;
 let jwks;
@@ -46,6 +51,46 @@ function getBearerToken(req) {
   return match ? match[1].trim() || null : null;
 }
 
+function normalizeClaim(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+async function findUserFromPayload(payload) {
+  const ids = [normalizeClaim(payload.sub), normalizeClaim(payload.id)].filter(
+    Boolean,
+  );
+  const seen = new Set();
+
+  for (const id of ids) {
+    if (seen.has(id)) {
+      continue;
+    }
+
+    seen.add(id);
+    const user = await getUserById(id);
+
+    if (user) {
+      return user;
+    }
+  }
+
+  const email = normalizeClaim(payload.email);
+
+  if (email) {
+    return getUserByEmail(email);
+  }
+
+  return null;
+}
+
+function logJwtError(error) {
+  const code =
+    (error && (error.code || error.name)) || 'UNKNOWN_JWT_ERROR';
+  const message =
+    (error && error.message) || String(error) || 'Unknown JWT verification error';
+  console.error(`JWT verification failed [${code}]: ${message}`);
+}
+
 async function verifyToken(req, res, next) {
   const token = getBearerToken(req);
 
@@ -59,26 +104,23 @@ async function verifyToken(req, res, next) {
     const clientUrl = getClientUrl();
     const keySet = await getJwks(clientUrl);
     const { jwtVerify } = await loadJose();
-    const result = await jwtVerify(token, keySet, {
-      issuer: clientUrl,
-      audience: clientUrl,
-    });
+    // BetterAuth derives issuer/audience from its own base URL, which may not
+    // match CLIENT_URL exactly. Verify the signature and time claims without
+    // enforcing a strict issuer or audience.
+    const result = await jwtVerify(token, keySet);
     payload = result.payload;
   } catch (error) {
-    console.warn('JWT verification failed:', error.message);
-    return res.status(401).json({ error: 'Invalid or expired token' });
-  }
-
-  const subject = payload.sub ?? payload.id;
-
-  if (typeof subject !== 'string' || !subject) {
+    logJwtError(error);
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
 
   try {
-    const user = await getUserById(subject);
+    const user = await findUserFromPayload(payload);
 
     if (!user) {
+      console.error(
+        'JWT verification failed: no user matched the token sub, id, or email claim',
+      );
       return res.status(401).json({ error: 'Invalid or expired token' });
     }
 

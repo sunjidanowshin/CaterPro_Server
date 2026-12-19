@@ -127,7 +127,7 @@ Send the BetterAuth JWT as a Bearer token:
 Authorization: Bearer <token>
 ```
 
-`verifyToken` verifies the token with `jose` against `${CLIENT_URL}/api/auth/jwks`, checks issuer and audience against `CLIENT_URL`, then loads the user and current role from the `user` collection in the `caterpro` database. Missing, invalid, expired, or unknown-user tokens receive `401`. Deactivated users (`active: false` or `banned: true`) receive `403`.
+`verifyToken` verifies the JWT signature and time claims with `jose` against the cached `${CLIENT_URL}/api/auth/jwks` key set. Issuer and audience are not strictly enforced because BetterAuth derives them from its own base URL. The user is loaded from the `user` collection in the `caterpro` database by the token `sub`, `id`, or `email` claim, and the current role is read from the database. Missing, invalid, expired, or unknown-user tokens receive `401`; verification failures log the jose error code and message without the token. Deactivated users (`active: false` or `banned: true`) receive `403`.
 
 `requireRole(...roles)` checks the current database role attached to `req.user` after `verifyToken`. Users without an allowed role receive `403`.
 
