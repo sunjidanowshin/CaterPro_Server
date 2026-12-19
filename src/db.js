@@ -1,15 +1,46 @@
 const { MongoClient } = require('mongodb');
 
-const DB_NAME = 'caterpro';
-
 // Reuse the connection across requests and warm serverless invocations.
 const cache =
-  globalThis.__caterproDb ||
-  (globalThis.__caterproDb = {
+  globalThis.__mongoDbCache ||
+  (globalThis.__mongoDbCache = {
     client: null,
     db: null,
     connecting: null,
   });
+
+function getDatabaseName(uri) {
+  const connectionString = typeof uri === 'string' ? uri.trim() : '';
+  const schemeMatch = /^mongodb(?:\+srv)?:\/\//i.exec(connectionString);
+
+  if (!schemeMatch) {
+    throw new Error('MONGODB_URI must start with mongodb:// or mongodb+srv://');
+  }
+
+  const withoutQuery = connectionString.split('?')[0];
+  const authorityAndPath = withoutQuery.slice(schemeMatch[0].length);
+  const pathIndex = authorityAndPath.indexOf('/');
+  const rawDatabaseName =
+    pathIndex === -1 ? '' : authorityAndPath.slice(pathIndex + 1);
+
+  if (!rawDatabaseName) {
+    throw new Error('MONGODB_URI must include a database name in its path');
+  }
+
+  let databaseName;
+
+  try {
+    databaseName = decodeURIComponent(rawDatabaseName);
+  } catch {
+    throw new Error('MONGODB_URI contains an invalid database name');
+  }
+
+  if (!databaseName) {
+    throw new Error('MONGODB_URI must include a database name in its path');
+  }
+
+  return databaseName;
+}
 
 async function connectDb() {
   if (cache.db) {
@@ -17,12 +48,13 @@ async function connectDb() {
   }
 
   if (!cache.connecting) {
-    const uri = process.env.MONGODB_URI;
+    const uri = (process.env.MONGODB_URI || '').trim();
 
     if (!uri) {
       throw new Error('MONGODB_URI is not defined');
     }
 
+    const databaseName = getDatabaseName(uri);
     const client = new MongoClient(uri, {
       serverSelectionTimeoutMS: 5000,
     });
@@ -31,7 +63,7 @@ async function connectDb() {
       .connect()
       .then((connectedClient) => {
         cache.client = connectedClient;
-        cache.db = connectedClient.db(DB_NAME);
+        cache.db = connectedClient.db(databaseName);
         return cache.db;
       })
       .catch((error) => {
@@ -67,7 +99,7 @@ async function closeDb() {
 }
 
 module.exports = {
-  DB_NAME,
+  getDatabaseName,
   connectDb,
   getDb,
   pingDb,

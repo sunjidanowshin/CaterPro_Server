@@ -5,7 +5,7 @@ Backend API for **CaterPro**, a catering service management platform that connec
 Built with Express and the official MongoDB Node.js driver in CommonJS.
 
 - **Live API URL:** add your Vercel deployment URL here after deploying (`https://<your-project>.vercel.app`).
-- **Database:** MongoDB database `caterpro`.
+- **Database:** MongoDB database named in the `MONGODB_URI` path.
 - **Authentication:** BetterAuth JWTs verified with the BetterAuth JWKS endpoint.
 
 ## Key Features
@@ -54,7 +54,7 @@ Built with Express and the official MongoDB Node.js driver in CommonJS.
    cp .env.example .env
    ```
 
-3. Seed the starter categories into the `caterpro` database:
+3. Seed the starter categories into the database named in `MONGODB_URI`:
 
    ```bash
    npm run seed
@@ -76,7 +76,7 @@ The server listens on `http://localhost:5000` by default.
 | ------------- | -------- | -------------------------------------------------------------------------- |
 | `PORT`        | No       | Local port. Defaults to `5000`.                                            |
 | `CLIENT_URL`  | Yes      | Frontend origin for CORS and BetterAuth JWKS (`CLIENT_URL/api/auth/jwks`). |
-| `MONGODB_URI` | Yes      | MongoDB connection string. The app always uses the `caterpro` database.    |
+| `MONGODB_URI` | Yes      | MongoDB connection string. The database name is read from the URI path before `?`. |
 | `GEMINI_API_KEY` | Yes (for AI chat) | Google Gemini API key used by `POST /ai/chat`. Never expose it to the client. |
 | `GEMINI_MODEL` | No       | Primary Gemini model. Defaults to `gemini-3.5-flash-lite` in `.env.example`. |
 | `STRIPE_SECRET_KEY` | Yes (for payments) | Stripe **test mode** secret key used for Checkout Sessions and refunds. Never expose it to the client. |
@@ -127,7 +127,7 @@ Send the BetterAuth JWT as a Bearer token:
 Authorization: Bearer <token>
 ```
 
-`verifyToken` verifies the JWT signature and time claims with `jose` against the cached `${CLIENT_URL}/api/auth/jwks` key set. Issuer and audience are not strictly enforced because BetterAuth derives them from its own base URL. The user is loaded from the `user` collection in the `caterpro` database by the token `sub`, `id`, or `email` claim, and the current role is read from the database. Missing, invalid, expired, or unknown-user tokens receive `401`; verification failures log the jose error code and message without the token. Deactivated users (`active: false` or `banned: true`) receive `403`.
+`verifyToken` verifies the JWT signature and time claims with `jose` against the cached `${CLIENT_URL}/api/auth/jwks` key set. Issuer and audience are not strictly enforced because BetterAuth derives them from its own base URL. The user is loaded from the `user` collection in the database named in `MONGODB_URI` by the token `sub`, `id`, or `email` claim, and the current role is read from the database. Missing, invalid, expired, or unknown-user tokens receive `401`; verification failures log the jose error code and message without the token. Deactivated users (`active: false` or `banned: true`) receive `403`.
 
 `requireRole(...roles)` checks the current database role attached to `req.user` after `verifyToken`. Users without an allowed role receive `403`.
 
@@ -152,7 +152,7 @@ Errors are returned as JSON in the form:
 | Method | Route                    | Description                                                                                                      |
 | ------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | `GET`  | `/`                      | API status message.                                                                                              |
-| `GET`  | `/health`                | Pings the `caterpro` database. Returns `200` when connected and `503` when unavailable.                          |
+| `GET`  | `/health`                | Pings the configured MongoDB database. Returns `200` when connected and `503` when unavailable.                |
 | `GET`  | `/categories`            | List all categories sorted by name: `{ "categories": [...] }`.                                                   |
 | `GET`  | `/packages`              | List available packages with filtering, sorting, and pagination. Returns `{ items, total, page, pages }`.       |
 | `GET`  | `/packages/featured`     | Up to 6 featured available packages: `{ "items": [...], "total": 3 }`.                                          |
