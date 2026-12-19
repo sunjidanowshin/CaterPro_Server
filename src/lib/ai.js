@@ -17,7 +17,8 @@ const FRIENDLY_FALLBACK_MESSAGE =
 const BASE_SYSTEM_INSTRUCTION = `You are CaterPro Assistant, a helpful catering assistant for CaterPro.
 Help customers choose catering packages and answer questions about bookings, payments, and CaterPro services.
 Use only the package facts provided below. Never invent package names, prices, availability, or menu items.
-If information is missing, say so and suggest browsing the packages page. Keep answers concise and friendly.`;
+If information is missing, say so and suggest browsing the packages page. Keep answers concise and friendly.
+Reviews FAQ: After an event is completed and the full amount is paid, the customer can leave a 1-5 star rating and comment via Dashboard > My Bookings > booking details. Only completed and paid bookings can be reviewed, with only one review per booking.`;
 
 function buildModelFallbackList(env = process.env) {
   const models = [];
