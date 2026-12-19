@@ -33,11 +33,11 @@ router.post(
       throw new HttpError(403, 'You can only review your own bookings');
     }
 
-    if (String(booking.status || '').toLowerCase() !== 'completed') {
+    if (booking.status !== 'completed') {
       throw new HttpError(409, 'Only completed bookings can be reviewed');
     }
 
-    if (String(booking.paymentStatus || '').toLowerCase() !== 'paid') {
+    if (booking.paymentStatus !== 'paid') {
       throw new HttpError(409, 'Only paid bookings can be reviewed');
     }
 
@@ -159,6 +159,7 @@ router.get(
 router.get(
   '/booking/:bookingId',
   verifyToken,
+  requireRole('customer'),
   asyncHandler(async (req, res) => {
     const bookingId = parseObjectId(req.params.bookingId, 'bookingId');
     const db = await getDb();
@@ -166,19 +167,20 @@ router.get(
       .collection(BOOKINGS_COLLECTION)
       .findOne({ _id: bookingId });
 
-    if (!booking) {
+    if (!booking || booking.flagged === true) {
       throw new HttpError(404, 'Booking not found');
     }
 
-    const isOwner = String(booking.customerId) === String(req.user.id);
-    const isAdmin = req.user.role === 'admin';
-
-    if (!isOwner && !isAdmin) {
-      throw new HttpError(403, 'You do not have access to this booking');
+    if (String(booking.customerId) !== String(req.user.id)) {
+      throw new HttpError(403, 'You can only view reviews for your own bookings');
     }
 
-    if (booking.flagged === true && !isAdmin) {
-      throw new HttpError(404, 'Booking not found');
+    if (booking.status !== 'completed') {
+      throw new HttpError(409, 'Only completed bookings can be reviewed');
+    }
+
+    if (booking.paymentStatus !== 'paid') {
+      throw new HttpError(409, 'Only paid bookings can be reviewed');
     }
 
     const review = await db
