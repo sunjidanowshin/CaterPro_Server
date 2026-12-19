@@ -161,7 +161,7 @@ function buildCheckoutSessionParams({ booking, amountUsdCents, clientUrl }) {
   const eventType = booking.eventType || 'Catering event';
   const params = {
     mode: 'payment',
-    payment_method_types: ['card'],
+    allowed_payment_method_types: ['card'],
     line_items: [
       {
         price_data: {
