@@ -4,7 +4,8 @@ Backend API for **CaterPro**, a catering service management platform that connec
 
 Built with Express and the official MongoDB Node.js driver in CommonJS.
 
-- **Live API URL:** add your Vercel deployment URL here after deploying (`https://<your-project>.vercel.app`).
+- **Live API URL:** https://cater-pro-server.vercel.app
+- **Client URL:** https://caterproclient.vercel.app
 - **Database:** MongoDB database named in the `MONGODB_URI` path.
 - **Authentication:** BetterAuth JWTs verified with the BetterAuth JWKS endpoint.
 
@@ -91,8 +92,8 @@ Never commit `.env`. It is listed in `.gitignore`; use `.env.example` as the tem
 | `npm run dev`                        | Start the API with file watching.                                                                           |
 | `npm start`                          | Start the API.                                                                                              |
 | `npm run seed`                       | Upsert the five starter categories and create indexes. Safe to run repeatedly.                              |
-| `npm run seed-demo -- <manager-email>` | Seed 12 demo packages and 6 sample reviews for an existing `manager` user (skips if the manager already has packages). |
-| `npm run make-admin -- <email>`      | Promote an existing BetterAuth user (matched by email) to `admin` and make sure the account is active.       |
+| `npm run seed-demo -- manager@example.com` | Seed 12 demo packages and 6 sample reviews for an existing `manager` user (skips if the manager already has packages). |
+| `npm run make-admin -- admin@example.com` | Promote an existing BetterAuth user (matched by email) to `admin` and make sure the account is active.       |
 
 Seeded categories: Wedding Catering, Corporate Catering, Birthday Catering, Outdoor Catering, Family Gathering Catering.
 
@@ -124,7 +125,7 @@ CORS only allows origins listed in `CLIENT_URL` (comma-separated origins are sup
 Send the BetterAuth JWT as a Bearer token:
 
 ```http
-Authorization: Bearer <token>
+Authorization: Bearer YOUR_BETTERAUTH_JWT
 ```
 
 `verifyToken` verifies the JWT signature and time claims with `jose` against the cached `${CLIENT_URL}/api/auth/jwks` key set. Issuer and audience are not strictly enforced because BetterAuth derives them from its own base URL. The user is loaded from the `user` collection in the database named in `MONGODB_URI` by the token `sub`, `id`, or `email` claim, and the current role is read from the database. Missing, invalid, expired, or unknown-user tokens receive `401`; verification failures log the jose error code and message without the token. Deactivated users (`active: false` or `banned: true`) receive `403`.
@@ -249,6 +250,7 @@ Payment rules:
 - New transactions store `transactionId` (`TXN-...`), `bookingId`, `customerId`, `managerId`, `amount` (BDT), `method: "card"`, `status: "pending"`, `sessionId`, and `createdAt`.
 - Verify retrieves the session from Stripe. If `payment_status` is `paid` for that customer's transaction, the transaction and booking are atomically updated to `paid` only when not already paid/refunded; repeated calls do nothing and do not duplicate notifications. If not paid, a pending transaction (and its booking if still unpaid) is marked `failed`. A paid verification also saves the Stripe payment intent for refunds.
 - Refunded transactions are never downgraded by repeated verification.
+- Every transaction returned by `GET /payments/my`, `GET /payments/manager`, `GET /admin/transactions`, and `GET /payments/:id` includes `packageName` and `customerName`, resolved from the linked booking/package and customer user record.
 
 ### Notifications
 
@@ -272,13 +274,13 @@ Notification events:
 | Method | Route                       | Description                                                                                       |
 | ------ | --------------------------- | ------------------------------------------------------------------------------------------------- |
 | `POST` | `/reviews`                  | `customer` creates a review for their own booking: `{ bookingId, rating, comment }`. Returns `201` with `{ review }`. |
-| `GET`  | `/reviews/booking/:bookingId` | Authenticated booking owner (or admin): returns `{ review }` or `{ review: null }`. Non-owners receive `403`. |
+| `GET`  | `/reviews/booking/:bookingId` | Customer booking owner only: returns `{ review }` or `{ review: null }` for the owner's `completed`, `paid` booking. Non-owners receive `403`; non-completed or unpaid bookings receive `409`. |
 | `GET`  | `/reviews/package/:packageId` | Public list of reviews for an available package.                                                |
 | `GET`  | `/reviews/featured`         | Public latest 6 reviews with `rating >= 4`.                                                       |
 
 Review rules:
 
-- Only the booking's `customer` may submit a review; other roles or customers receive `403`.
+- Only the booking's `customer` may submit a review or look up the booking's review via `/reviews/booking/:bookingId`; other roles or customers receive `403`.
 - The booking must be `completed` and have `paymentStatus: "paid"` (otherwise `409`).
 - `rating` must be an integer from `1` to `5`; `comment` must be 5-300 characters.
 - One review per booking (duplicate attempts return `409`).
@@ -501,7 +503,7 @@ This project is ready for Vercel's zero-configuration Express support. `src/app.
 3. Add `MONGODB_URI` and `CLIENT_URL` (your deployed frontend origin, or comma-separated origins) in the project's environment variables. `PORT` is not needed on Vercel.
 4. Deploy with the default build settings.
 5. Run `npm run seed` locally against the production `MONGODB_URI` (or seed through your database tooling) to create starter categories and indexes.
-6. Register the admin account through the deployed client, then run `npm run make-admin -- <admin-email>` locally with the production `MONGODB_URI`.
-7. Optionally seed demo packages/reviews for a registered manager with `npm run seed-demo -- <manager-email>`.
+6. Register the admin account through the deployed client, then run `npm run make-admin -- admin@example.com` locally with the production `MONGODB_URI`.
+7. Optionally seed demo packages/reviews for a registered manager with `npm run seed-demo -- manager@example.com`.
 
 Make sure your MongoDB deployment accepts connections from Vercel.
