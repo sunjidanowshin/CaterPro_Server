@@ -33,17 +33,14 @@ const PROGRESS_NOTIFICATIONS = {
   preparation: {
     type: 'booking_preparation',
     title: 'Booking in preparation',
-    message: 'Your booking is being prepared.',
   },
   in_progress: {
     type: 'booking_in_progress',
     title: 'Booking in progress',
-    message: 'Your booking is now in progress.',
   },
   completed: {
     type: 'booking_completed',
     title: 'Booking completed',
-    message: 'Your booking is complete. You can now make payment.',
   },
 };
 
