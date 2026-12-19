@@ -49,6 +49,15 @@ const {
   toPartnerRequest,
 } = require('../lib/partnerRequests');
 const { MESSAGES_COLLECTION, toMessage } = require('../lib/messages');
+const {
+  TRANSACTIONS_COLLECTION,
+  parseTransactionStatusFilter,
+  toTransaction,
+  getStripe,
+  getPaymentIntentId,
+  toStripeHttpError,
+  listTransactions,
+} = require('../lib/payments');
 
 const router = express.Router();
 
@@ -738,6 +747,156 @@ router.get(
       total,
       page,
       pages: Math.ceil(total / limit),
+    });
+  }),
+);
+
+router.get(
+  '/transactions',
+  asyncHandler(async (req, res) => {
+    const status = parseTransactionStatusFilter(req.query.status);
+    const filter = {};
+
+    if (status) {
+      filter.status = status;
+    }
+
+    const db = await getDb();
+    const result = await listTransactions(db, filter, req.query);
+    res.status(200).json(result);
+  }),
+);
+
+router.patch(
+  '/transactions/:id/refund',
+  asyncHandler(async (req, res) => {
+    const id = parseObjectId(req.params.id, 'id');
+    const db = await getDb();
+    const transactions = db.collection(TRANSACTIONS_COLLECTION);
+    const bookings = db.collection(BOOKINGS_COLLECTION);
+    const transaction = await transactions.findOne({ _id: id });
+
+    if (!transaction) {
+      throw new HttpError(404, 'Transaction not found');
+    }
+
+    if (transaction.status === 'refunded') {
+      const now = new Date();
+      await bookings.updateOne(
+        { _id: transaction.bookingId, paymentStatus: { $ne: 'refunded' } },
+        { $set: { paymentStatus: 'refunded', refundedAt: now, updatedAt: now } },
+      );
+      const [currentTransaction, currentBooking] = await Promise.all([
+        transactions.findOne({ _id: transaction._id }),
+        bookings.findOne({ _id: transaction.bookingId }),
+      ]);
+
+      return res.status(200).json({
+        message: 'Transaction already refunded',
+        alreadyRefunded: true,
+        transaction: toTransaction(currentTransaction),
+        booking: currentBooking ? toBooking(currentBooking) : null,
+      });
+    }
+
+    if (transaction.status !== 'paid') {
+      throw new HttpError(409, 'Only paid transactions can be refunded');
+    }
+
+    if (!transaction.paymentIntentId && !transaction.sessionId) {
+      throw new HttpError(409, 'Transaction has no refundable payment');
+    }
+
+    const stripe = getStripe();
+    let paymentIntentId = transaction.paymentIntentId || null;
+    let refund;
+
+    try {
+      if (!paymentIntentId && transaction.sessionId) {
+        const session = await stripe.checkout.sessions.retrieve(
+          transaction.sessionId,
+        );
+        paymentIntentId = getPaymentIntentId(session);
+      }
+
+      if (!paymentIntentId) {
+        throw new HttpError(409, 'Transaction has no refundable payment');
+      }
+
+      refund = await stripe.refunds.create({
+        payment_intent: paymentIntentId,
+        reason: 'requested_by_customer',
+        metadata: {
+          transactionId: String(transaction.transactionId ?? ''),
+          bookingId: String(transaction.bookingId ?? ''),
+        },
+      });
+    } catch (error) {
+      if (error instanceof HttpError) {
+        throw error;
+      }
+
+      throw toStripeHttpError(error);
+    }
+
+    const now = new Date();
+    const transactionResult = await transactions.updateOne(
+      { _id: transaction._id, status: 'paid' },
+      {
+        $set: {
+          status: 'refunded',
+          refundId: refund && refund.id ? refund.id : null,
+          refundStatus: refund && refund.status ? refund.status : null,
+          refundedAt: now,
+          updatedAt: now,
+        },
+      },
+    );
+
+    if (transactionResult.modifiedCount === 0) {
+      const currentTransaction = await transactions.findOne({
+        _id: transaction._id,
+      });
+      const currentBooking = await bookings.findOne({
+        _id: transaction.bookingId,
+      });
+
+      if (currentTransaction && currentTransaction.status === 'refunded') {
+        return res.status(200).json({
+          message: 'Transaction already refunded',
+          alreadyRefunded: true,
+          transaction: toTransaction(currentTransaction),
+          booking: currentBooking ? toBooking(currentBooking) : null,
+        });
+      }
+
+      throw new HttpError(
+        409,
+        'Transaction status changed before refund could be recorded',
+      );
+    }
+
+    await bookings.updateOne(
+      { _id: transaction.bookingId },
+      { $set: { paymentStatus: 'refunded', refundedAt: now, updatedAt: now } },
+    );
+
+    const [updatedTransaction, updatedBooking] = await Promise.all([
+      transactions.findOne({ _id: transaction._id }),
+      bookings.findOne({ _id: transaction.bookingId }),
+    ]);
+
+    res.status(200).json({
+      message: 'Transaction refunded',
+      transaction: toTransaction(updatedTransaction),
+      booking: updatedBooking ? toBooking(updatedBooking) : null,
+      refund: refund
+        ? {
+            id: refund.id ?? null,
+            status: refund.status ?? null,
+            amount: refund.amount ?? null,
+          }
+        : null,
     });
   }),
 );
