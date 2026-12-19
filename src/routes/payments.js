@@ -187,13 +187,17 @@ router.post(
           },
           { $set: { paymentStatus: 'paid', paidAt: now, updatedAt: now } },
         );
+        const booking = await bookings.findOne(
+          { _id: transaction.bookingId },
+          { projection: { packageName: 1 } },
+        );
 
         await notifySafely({
           userId: transaction.customerId,
           type: 'payment_success',
           title: 'Payment successful',
           message: `Your payment for ${
-            transaction.packageName || 'your booking'
+            (booking && booking.packageName) || 'your booking'
           } was successful.`,
           bookingId: transaction.bookingId,
           transactionId: transaction.transactionId,
