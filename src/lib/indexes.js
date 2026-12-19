@@ -6,8 +6,8 @@ const { REVIEWS_COLLECTION } = require('./reviews');
 const { REPORTS_COLLECTION } = require('./reports');
 const { PARTNER_REQUESTS_COLLECTION } = require('./partnerRequests');
 const { MESSAGES_COLLECTION, NEWSLETTER_COLLECTION } = require('./messages');
-
-const TRANSACTIONS_COLLECTION = 'transactions';
+const { TRANSACTIONS_COLLECTION } = require('./payments');
+const { NOTIFICATIONS_COLLECTION } = require('./notifications');
 
 async function ensureIndexes(db) {
   const categories = db.collection(CATEGORIES_COLLECTION);
@@ -20,6 +20,7 @@ async function ensureIndexes(db) {
   const messages = db.collection(MESSAGES_COLLECTION);
   const newsletter = db.collection(NEWSLETTER_COLLECTION);
   const users = db.collection(USERS_COLLECTION);
+  const notifications = db.collection(NOTIFICATIONS_COLLECTION);
 
   await Promise.all([
     categories.createIndex({ name: 1 }),
@@ -41,6 +42,14 @@ async function ensureIndexes(db) {
       { bookingId: 1 },
       { unique: true, sparse: true },
     ),
+    transactions.createIndex({ transactionId: 1 }, { unique: true }),
+    transactions.createIndex(
+      { sessionId: 1 },
+      { unique: true, sparse: true },
+    ),
+    transactions.createIndex({ customerId: 1, createdAt: -1 }),
+    transactions.createIndex({ managerId: 1, createdAt: -1 }),
+    transactions.createIndex({ status: 1, createdAt: -1 }),
 
     reviews.createIndex(
       { bookingId: 1 },
@@ -66,6 +75,9 @@ async function ensureIndexes(db) {
     messages.createIndex({ createdAt: -1 }),
 
     newsletter.createIndex({ email: 1 }, { unique: true }),
+
+    notifications.createIndex({ userId: 1, createdAt: -1 }),
+    notifications.createIndex({ userId: 1, read: 1 }),
 
     users.createIndex({ role: 1 }),
   ]);
