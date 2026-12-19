@@ -19,6 +19,7 @@ const {
   validateReportInput,
   toReport,
 } = require('../lib/reports');
+const { notifySafely } = require('../lib/notifications');
 
 const router = express.Router();
 
@@ -26,6 +27,24 @@ const PROGRESS_TIMESTAMP_FIELDS = {
   preparation: 'preparationAt',
   in_progress: 'inProgressAt',
   completed: 'completedAt',
+};
+
+const PROGRESS_NOTIFICATIONS = {
+  preparation: {
+    type: 'booking_preparation',
+    title: 'Booking in preparation',
+    message: 'Your booking is being prepared.',
+  },
+  in_progress: {
+    type: 'booking_in_progress',
+    title: 'Booking in progress',
+    message: 'Your booking is now in progress.',
+  },
+  completed: {
+    type: 'booking_completed',
+    title: 'Booking completed',
+    message: 'Your booking is complete. You can now make payment.',
+  },
 };
 
 router.post(
@@ -81,6 +100,15 @@ router.post(
     };
 
     const result = await db.collection(BOOKINGS_COLLECTION).insertOne(doc);
+    await notifySafely({
+      userId: doc.managerId,
+      type: 'new_booking',
+      title: 'New booking request',
+      message: `New booking request for ${
+        doc.packageName || 'your package'
+      } from ${doc.customerName || 'a customer'}.`,
+      bookingId: result.insertedId,
+    });
     res.status(201).json({ booking: toBooking({ ...doc, _id: result.insertedId }) });
   }),
 );
@@ -193,6 +221,15 @@ router.patch(
     );
 
     const updated = await collection.findOne({ _id: id });
+    await notifySafely({
+      userId: updated.customerId,
+      type: 'booking_accepted',
+      title: 'Booking accepted',
+      message: `Your booking for ${
+        updated.packageName || 'your event'
+      } was accepted.`,
+      bookingId: updated._id,
+    });
     res.status(200).json({ booking: toBooking(updated) });
   }),
 );
@@ -226,6 +263,15 @@ router.patch(
     );
 
     const updated = await collection.findOne({ _id: id });
+    await notifySafely({
+      userId: updated.customerId,
+      type: 'booking_rejected',
+      title: 'Booking rejected',
+      message: `Your booking for ${
+        updated.packageName || 'your event'
+      } was rejected.`,
+      bookingId: updated._id,
+    });
     res.status(200).json({ booking: toBooking(updated) });
   }),
 );
@@ -270,6 +316,16 @@ router.patch(
     );
 
     const updated = await collection.findOne({ _id: id });
+    const notification = PROGRESS_NOTIFICATIONS[status];
+    await notifySafely({
+      userId: updated.customerId,
+      type: notification.type,
+      title: notification.title,
+      message: `Your booking for ${
+        updated.packageName || 'your event'
+      } is now ${status}.`,
+      bookingId: updated._id,
+    });
     res.status(200).json({ booking: toBooking(updated) });
   }),
 );
