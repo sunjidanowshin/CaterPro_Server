@@ -1,6 +1,10 @@
 const crypto = require('crypto');
+const { ObjectId } = require('mongodb');
 const Stripe = require('stripe');
 const { HttpError } = require('./errors');
+const { BOOKINGS_COLLECTION } = require('./bookings');
+const { PACKAGES_COLLECTION } = require('./packages');
+const { USERS_COLLECTION } = require('./users');
 const {
   requireObjectBody,
   requiredString,
@@ -64,6 +68,137 @@ function toTransaction(doc) {
     createdAt: rest.createdAt ?? null,
     updatedAt: rest.updatedAt ?? rest.createdAt ?? null,
   };
+}
+
+function collectIdQueryValues(values) {
+  const result = [];
+  const seen = new Set();
+
+  for (const value of values) {
+    if (value === undefined || value === null || value === '') {
+      continue;
+    }
+
+    const text = String(value);
+    const add = (candidate) => {
+      const key = `${typeof candidate}:${String(candidate)}`;
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(candidate);
+      }
+    };
+
+    add(value);
+    add(text);
+
+    if (/^[a-f\d]{24}$/i.test(text)) {
+      add(new ObjectId(text));
+    }
+  }
+
+  return result;
+}
+
+async function enrichTransactions(db, docs) {
+  const list = Array.isArray(docs) ? docs.filter(Boolean) : [];
+
+  if (list.length === 0) {
+    return [];
+  }
+
+  const bookingQueryValues = collectIdQueryValues(
+    list.map((doc) => doc.bookingId),
+  );
+  const bookingDocs =
+    bookingQueryValues.length > 0
+      ? await db
+          .collection(BOOKINGS_COLLECTION)
+          .find({ _id: { $in: bookingQueryValues } })
+          .toArray()
+      : [];
+  const bookingById = new Map(
+    bookingDocs.map((booking) => [String(booking._id), booking]),
+  );
+
+  const packageQueryValues = collectIdQueryValues(
+    bookingDocs.map((booking) => booking.packageId),
+  );
+  const packageDocs =
+    packageQueryValues.length > 0
+      ? await db
+          .collection(PACKAGES_COLLECTION)
+          .find({ _id: { $in: packageQueryValues } })
+          .toArray()
+      : [];
+  const packageById = new Map(
+    packageDocs.map((pkg) => [String(pkg._id), pkg]),
+  );
+
+  const customerIds = [
+    ...new Set(
+      list
+        .map((doc) => (doc.customerId != null ? String(doc.customerId) : ''))
+        .filter(Boolean),
+    ),
+  ];
+  const userQuery = [];
+  const userQuerySeen = new Set();
+  const addUserQuery = (clause) => {
+    const key = JSON.stringify(clause);
+
+    if (!userQuerySeen.has(key)) {
+      userQuerySeen.add(key);
+      userQuery.push(clause);
+    }
+  };
+
+  for (const customerId of customerIds) {
+    if (/^[a-f\d]{24}$/i.test(customerId)) {
+      addUserQuery({ _id: new ObjectId(customerId) });
+    }
+    addUserQuery({ _id: customerId });
+    addUserQuery({ id: customerId });
+  }
+
+  const userDocs =
+    userQuery.length > 0
+      ? await db
+          .collection(USERS_COLLECTION)
+          .find({ $or: userQuery })
+          .toArray()
+      : [];
+  const userById = new Map();
+
+  for (const user of userDocs) {
+    for (const key of [user._id, user.id]) {
+      if (key !== undefined && key !== null) {
+        const text = String(key);
+        if (!userById.has(text)) {
+          userById.set(text, user);
+        }
+      }
+    }
+  }
+
+  return list.map((doc) => {
+    const base = toTransaction(doc);
+    const booking = bookingById.get(String(doc.bookingId ?? '')) ?? null;
+    const packageDoc = booking
+      ? packageById.get(String(booking.packageId ?? '')) ?? null
+      : null;
+    const customer = userById.get(String(doc.customerId ?? '')) ?? null;
+    const packageName =
+      base.packageName || booking?.packageName || packageDoc?.name || null;
+    const customerName =
+      base.customerName || customer?.name || booking?.customerName || null;
+
+    return {
+      ...base,
+      packageName,
+      customerName,
+    };
+  });
 }
 
 function getClientUrl() {
@@ -207,7 +342,7 @@ async function listTransactions(db, filter, query, { defaultLimit = 20 } = {}) {
       .limit(limit)
       .toArray(),
   ]);
-  const items = docs.map(toTransaction);
+  const items = await enrichTransactions(db, docs);
 
   return {
     items,
@@ -226,6 +361,7 @@ module.exports = {
   parseTransactionStatusFilter,
   generateTransactionId,
   toTransaction,
+  enrichTransactions,
   getClientUrl,
   getUsdRate,
   convertBdtToUsdCents,

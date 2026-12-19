@@ -12,6 +12,7 @@ const {
   parseTransactionStatusFilter,
   generateTransactionId,
   toTransaction,
+  enrichTransactions,
   getClientUrl,
   convertBdtToUsdCents,
   getStripe,
@@ -317,7 +318,8 @@ router.get(
       );
     }
 
-    res.status(200).json({ transaction: toTransaction(transaction) });
+    const [enrichedTransaction] = await enrichTransactions(db, [transaction]);
+    res.status(200).json({ transaction: enrichedTransaction });
   }),
 );
 
